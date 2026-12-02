@@ -1,0 +1,6 @@
+{
+  "name": "ዋግ ስዩም 2ደረጃ ትምህርት ቤት",
+  "description": "የዋግ ስዩም 2ደረጃ ትምህርት ቤት ይፋዊ የአንድሮይድ አፕሊኬሽን (APK) ማውረጃ እና ማስተዳደሪያ ፖርታል።",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
