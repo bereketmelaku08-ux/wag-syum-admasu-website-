@@ -156,78 +156,194 @@ export function AdminView({
     setUploadPhase('uploading');
     setUploadPercent(1);
 
-    const formData = new FormData();
-    formData.append('apk', selectedFile);
-    formData.append('appName', appName.trim() || selectedFile.name.replace(/\.apk$/i, ''));
-    formData.append('version', version.trim() || '1.0');
-    formData.append('description', description.trim());
+    const resolvedAppName = appName.trim() || selectedFile.name.replace(/\.apk$/i, '');
+    const resolvedVersion = version.trim() || '1.0';
+    const resolvedDescription = description.trim();
 
     try {
-      const uploadedApp = await new Promise<ApkItem>((resolve, reject) => {
-        const xhr = new XMLHttpRequest();
-        let realUploadFinished = false;
-        let realPercent = 1;
-        let displayedPercent = 1;
-        let serverResult: ApkItem | null = null;
-        let serverErr: string | null = null;
-
-        // Ensure smooth visible counting from 1% to 100% even for small local files
-        const ticker = window.setInterval(() => {
-          if (serverErr) {
-            window.clearInterval(ticker);
-            reject(new Error(serverErr));
-            return;
-          }
-          const target = realUploadFinished ? 100 : Math.max(realPercent, displayedPercent);
-          if (displayedPercent < target) {
-            const step = realUploadFinished ? Math.max(3, Math.ceil((100 - displayedPercent) / 5)) : 2;
-            displayedPercent = Math.min(target, displayedPercent + step);
-            setUploadPercent(displayedPercent);
-          }
-          if (realUploadFinished && displayedPercent >= 100 && serverResult) {
-            window.clearInterval(ticker);
-            resolve(serverResult);
-          }
-        }, 35);
-
-        xhr.upload.onprogress = (event) => {
-          if (event.lengthComputable && event.total > 0) {
-            const pct = Math.max(1, Math.min(99, Math.round((event.loaded / event.total) * 99)));
-            realPercent = pct;
-            if (pct > displayedPercent) {
-              displayedPercent = pct;
-              setUploadPercent(pct);
-            }
-          }
-        };
-
-        xhr.onload = () => {
-          if (xhr.status === 401) {
-            serverErr = 'የመግቢያ ጊዜው አልፏል። እባክዎ እንደገና ይግቡ።';
-            onLogout();
-            return;
-          }
-          try {
-            const json = JSON.parse(xhr.responseText) as { app?: ApkItem; error?: string };
-            if (xhr.status >= 200 && xhr.status < 300 && json.app) {
-              serverResult = json.app;
-              realUploadFinished = true;
-            } else {
-              serverErr = json.error || 'ፋይሉን መጫን አልተቻለም።';
-            }
-          } catch {
-            serverErr = 'የሰርቨር ምላሽ ትክክል አይደለም።';
-          }
-        };
-
-        xhr.onerror = () => {
-          serverErr = 'በመጫን ላይ የኔትወርክ ችግር ተፈጥሯል።';
-        };
-
-        xhr.open('POST', '/api/admin/upload');
-        xhr.setRequestHeader('Authorization', `Bearer ${token}`);
-        xhr.send(formData);
+      const initRes = await fetch('/api/admin/upload-init', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          originalFileName: selectedFile.name,
+          sizeBytes: selectedFile.size,
+        }),
       });
+
+      if (initRes.status === 401) {
+        onLogout();
+        throw new Error('የመግቢያ ጊዜው አልፏል። እባክዎ እንደገና ይግቡ።');
+      }
+
+      const initData = (await initRes.json()) as {
+        mode?: 'direct' | 'local';
+        uploadUrl?: string;
+        storedFileName?: string;
+        error?: string;
+      };
+
+      if (!initRes.ok || !initData.mode) {
+        throw new Error(initData.error || 'ፋይሉን መጫን አልተቻለም።');
+      }
+
+      let uploadedApp: ApkItem;
+
+      if (initData.mode === 'direct' && initData.uploadUrl && initData.storedFileName) {
+        const directUploadUrl = initData.uploadUrl;
+        const storedFileName = initData.storedFileName;
+
+        await new Promise<void>((resolve, reject) => {
+          const xhr = new XMLHttpRequest();
+          let realUploadFinished = false;
+          let realPercent = 1;
+          let displayedPercent = 1;
+          let uploadErr: string | null = null;
+
+          const ticker = window.setInterval(() => {
+            if (uploadErr) {
+              window.clearInterval(ticker);
+              reject(new Error(uploadErr));
+              return;
+            }
+            const target = realUploadFinished ? 100 : Math.max(realPercent, displayedPercent);
+            if (displayedPercent < target) {
+              const step = realUploadFinished ? Math.max(3, Math.ceil((100 - displayedPercent) / 5)) : 2;
+              displayedPercent = Math.min(target, displayedPercent + step);
+              setUploadPercent(displayedPercent);
+            }
+            if (realUploadFinished && displayedPercent >= 100) {
+              window.clearInterval(ticker);
+              resolve();
+            }
+          }, 35);
+
+          xhr.upload.onprogress = (event) => {
+            if (event.lengthComputable && event.total > 0) {
+              const pct = Math.max(1, Math.min(99, Math.round((event.loaded / event.total) * 99)));
+              realPercent = pct;
+              if (pct > displayedPercent) {
+                displayedPercent = pct;
+                setUploadPercent(pct);
+              }
+            }
+          };
+
+          xhr.onload = () => {
+            if (xhr.status >= 200 && xhr.status < 300) {
+              realUploadFinished = true;
+            } else if (xhr.status === 413) {
+              uploadErr = 'የፋይሉ መጠን ከ50 MB በላይ ስለሆነ በነጻው የማስቀመጫ እቅድ አልተቀበለውም።';
+            } else {
+              uploadErr = `ፋይሉን መጫን አልተቻለም (${xhr.status})።`;
+            }
+          };
+
+          xhr.onerror = () => {
+            uploadErr = 'በመጫን ላይ የኔትወርክ ችግር ተፈጥሯል።';
+          };
+
+          xhr.open('PUT', directUploadUrl, true);
+          xhr.setRequestHeader('x-upsert', 'true');
+          xhr.setRequestHeader('Content-Type', 'application/vnd.android.package-archive');
+          xhr.send(selectedFile);
+        });
+
+        const saveRes = await fetch('/api/admin/apps', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({
+            appName: resolvedAppName,
+            originalFileName: selectedFile.name,
+            storedFileName,
+            version: resolvedVersion,
+            description: resolvedDescription,
+            sizeBytes: selectedFile.size,
+          }),
+        });
+
+        const saveData = (await saveRes.json()) as { app?: ApkItem; error?: string };
+        if (!saveRes.ok || !saveData.app) {
+          throw new Error(saveData.error || 'የአፕሊኬሽኑን መረጃ ማስቀመጥ አልተቻለም።');
+        }
+        uploadedApp = saveData.app;
+      } else {
+        const formData = new FormData();
+        formData.append('apk', selectedFile);
+        formData.append('appName', resolvedAppName);
+        formData.append('version', resolvedVersion);
+        formData.append('description', resolvedDescription);
+
+        uploadedApp = await new Promise<ApkItem>((resolve, reject) => {
+          const xhr = new XMLHttpRequest();
+          let realUploadFinished = false;
+          let realPercent = 1;
+          let displayedPercent = 1;
+          let serverResult: ApkItem | null = null;
+          let serverErr: string | null = null;
+
+          const ticker = window.setInterval(() => {
+            if (serverErr) {
+              window.clearInterval(ticker);
+              reject(new Error(serverErr));
+              return;
+            }
+            const target = realUploadFinished ? 100 : Math.max(realPercent, displayedPercent);
+            if (displayedPercent < target) {
+              const step = realUploadFinished ? Math.max(3, Math.ceil((100 - displayedPercent) / 5)) : 2;
+              displayedPercent = Math.min(target, displayedPercent + step);
+              setUploadPercent(displayedPercent);
+            }
+            if (realUploadFinished && displayedPercent >= 100 && serverResult) {
+              window.clearInterval(ticker);
+              resolve(serverResult);
+            }
+          }, 35);
+
+          xhr.upload.onprogress = (event) => {
+            if (event.lengthComputable && event.total > 0) {
+              const pct = Math.max(1, Math.min(99, Math.round((event.loaded / event.total) * 99)));
+              realPercent = pct;
+              if (pct > displayedPercent) {
+                displayedPercent = pct;
+                setUploadPercent(pct);
+              }
+            }
+          };
+
+          xhr.onload = () => {
+            if (xhr.status === 401) {
+              serverErr = 'የመግቢያ ጊዜው አልፏል። እባክዎ እንደገና ይግቡ።';
+              onLogout();
+              return;
+            }
+            try {
+              const json = JSON.parse(xhr.responseText) as { app?: ApkItem; error?: string };
+              if (xhr.status >= 200 && xhr.status < 300 && json.app) {
+                serverResult = json.app;
+                realUploadFinished = true;
+              } else {
+                serverErr = json.error || 'ፋይሉን መጫን አልተቻለም።';
+              }
+            } catch {
+              serverErr = 'የሰርቨር ምላሽ ትክክል አይደለም።';
+            }
+          };
+
+          xhr.onerror = () => {
+            serverErr = 'በመጫን ላይ የኔትወርክ ችግር ተፈጥሯል።';
+          };
+
+          xhr.open('POST', '/api/admin/upload');
+          xhr.setRequestHeader('Authorization', `Bearer ${token}`);
+          xhr.send(formData);
+        });
+      }
 
       setStagedApp(uploadedApp);
       setUploadPhase('ready_to_publish');
